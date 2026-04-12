@@ -1,0 +1,20 @@
+[project]
+name = "sre-incident-response-env"
+version = "1.0.0"
+description = "SRE Incident Response Simulator - An OpenEnv environment for training AI agents to diagnose and resolve production incidents"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv-core>=0.2.3",
+    "fastapi>=0.104.0",
+    "uvicorn>=0.24.0",
+    "pydantic>=2.0.0",
+    "requests>=2.25.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
+inference = ["openai>=1.0.0"]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
