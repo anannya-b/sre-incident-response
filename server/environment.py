@@ -1,35 +1,41 @@
-"""SRE Incident Response Environment - Core Logic."""
+"""SRE Incident Response Environment - Core Logic.
+
+Implements the OpenEnv Environment interface with reset(), step(), state.
+Inherits from openenv.core.env_server.Environment for full spec compliance.
+"""
 import uuid
 from typing import Optional
 
 from openenv.core.env_server import Environment
 
 try:
-    from models import SREAction, SREObservation, SREState
+    from models import SREAction, SREObservation, SREState          # running from inside openenv_package/
 except ImportError:
-    try:
-        from openenv_package.models import SREAction, SREObservation, SREState
-    except ImportError:
-        from ..models import SREAction, SREObservation, SREState
-
-try:
-    from tasks import TASKS, AVAILABLE_TOOLS, build_services_base
-except ImportError:
-    try:
-        from .tasks import TASKS, AVAILABLE_TOOLS, build_services_base
-    except ImportError:
-        from openenv_package.server.tasks import TASKS, AVAILABLE_TOOLS, build_services_base
+    from openenv_package.models import SREAction, SREObservation, SREState  # running from project root
+from .tasks import TASKS, AVAILABLE_TOOLS, build_services_base
 
 
 class SREEnvironment(Environment):
+    """SRE Incident Response Environment.
+
+    Simulates production incidents that an AI agent must diagnose and resolve.
+    3 tasks spanning easy -> medium -> hard difficulty.
+
+    Implements the OpenEnv Environment interface:
+    - reset() -> SREObservation (initial observation)
+    - step(action) -> SREObservation (observation after action)
+    - state -> SREState (episode metadata)
+    """
+
     def __init__(self):
         self._state = SREState()
         self._services = {}
         self._alerts = []
         self._resolved = False
-        self._recent_actions = []
+        self._recent_actions = []  # Track for loop detection
 
     def reset(self, seed=None, episode_id=None, task_id="task_1", **kwargs) -> SREObservation:
+        """Reset environment with a specific task. Returns initial observation."""
         if task_id not in TASKS:
             task_id = "task_1"
         task = TASKS[task_id]
@@ -66,6 +72,7 @@ class SREEnvironment(Environment):
         )
 
     def step(self, action, timeout_s=None, **kwargs) -> SREObservation:
+        """Execute a tool action and return observation with reward."""
         if isinstance(action, SREAction):
             tool = action.tool
             params = action.params
@@ -79,25 +86,30 @@ class SREEnvironment(Environment):
         task = TASKS[self._state.task_id]
         self._state.step_count += 1
 
+        # Execute tool and get reward
         output, step_reward, new_insights = self._execute_tool(tool, params, task)
 
+        # Penalize repeated/loop actions (same tool+params within last 3 actions)
         action_sig = f"{tool}:{sorted(params.items())}"
         if action_sig in self._recent_actions[-3:]:
-            step_reward -= 0.05
+            step_reward -= 0.05  # Loop penalty
             output += "\n[WARNING] Repeated action detected. -0.05 penalty."
         self._recent_actions.append(action_sig)
 
+        # Penalize destructive actions on healthy services
         service = params.get("service", "")
         if tool in ("restart_service", "rollback_deploy", "scale_service"):
             svc = self._services.get(service, {})
             if svc.get("status") == "healthy" and service not in task.get("initial_overrides", {}):
-                step_reward -= 0.03
+                step_reward -= 0.03  # Penalty for unnecessary destructive action
                 output += "\n[WARNING] Action on healthy service. -0.03 penalty."
 
+        # Update insights
         for ins in new_insights:
             if ins not in self._state.insights_discovered:
                 self._state.insights_discovered.append(ins)
 
+        # Clamp reward
         self._state.cumulative_reward = round(
             max(0.0, min(self._state.cumulative_reward + step_reward, 1.0)), 4
         )
@@ -129,6 +141,7 @@ class SREEnvironment(Environment):
 
     @property
     def state(self) -> SREState:
+        """Return current episode state."""
         return self._state
 
     def _clean_services(self):
@@ -138,6 +151,7 @@ class SREEnvironment(Environment):
         }
 
     def _execute_tool(self, tool: str, params: dict, task: dict):
+        """Execute tool and return (output, reward, insights)."""
         service = params.get("service", "")
         step_reward = 0.0
         insights = []
@@ -276,9 +290,10 @@ class SREEnvironment(Environment):
             step_reward -= 0.05
 
         return output, step_reward, insights
-
+    
     def _already_rewarded(self, tool: str, service: str) -> bool:
+        """Check if this (tool, service) combination has already earned a reward."""
         return any(
-            a.get("tool") == tool and a.get("params", {}).get("service", "") == service
-            for a in self._state.actions_taken
-        )
+        a.get("tool") == tool and a.get("params", {}).get("service", "") == service
+        for a in self._state.actions_taken
+    )
